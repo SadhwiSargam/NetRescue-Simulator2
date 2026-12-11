@@ -54,7 +54,21 @@ NetRescue-Simulator-main/
 
 ## Run Locally
 
-### Prerequisites
+### Quick Start (Windows PowerShell — Easiest)
+
+```powershell
+# From project root
+.\start-dev.ps1
+```
+
+This launches **both** backend and frontend in separate windows, waits for them to start, and opens `http://localhost:4000` in your browser.
+
+- Backend API: `http://localhost:9000` (docs at `/docs`)
+- Frontend UI: `http://localhost:4000`
+
+---
+
+### Prerequisites (for manual/Docker runs)
 
 - Python 3.11+
 - Node.js 18+ and pnpm
