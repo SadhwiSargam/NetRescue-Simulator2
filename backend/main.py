@@ -41,7 +41,9 @@ def health() -> dict[str, str]:
 
 @app.post("/api/network/generate")
 def generate_network(request: NetworkGenerateInput):
-    return engine.generate(request.node_count, request.seed, request.density)
+    return engine.generate(
+        request.node_count, request.seed, request.density, request.negative_weight_probability
+    )
 
 
 @app.post("/api/network/reset")
@@ -63,10 +65,22 @@ def find_route(request: RouteInput):
 @app.post("/api/failure/link")
 def fail_link(request: LinkFailureInput):
     try:
+        # Support both formats: {source, target} or {failures: [[source, target], ...]}
+        if request.failures:
+            failures = request.failures
+        elif request.source and request.target:
+            failures = [(request.source, request.target)]
+        else:
+            raise ValueError("Must provide either 'failures' list or 'source' and 'target'")
+
         results = []
-        for source, target in request.failures:
+        for source, target in failures:
             result = engine.fail_link(source, target)
             results.append(result)
+
+        # Return single FailureResult for backward compatibility with frontend
+        if len(results) == 1:
+            return results[0]
         return {"results": results, "count": len(results)}
     except ValueError as error:
         raise user_error(error)
@@ -75,10 +89,22 @@ def fail_link(request: LinkFailureInput):
 @app.post("/api/failure/node")
 def fail_node(request: NodeFailureInput):
     try:
+        # Support both formats: {node} or {nodes: [node1, node2, ...]}
+        if request.nodes:
+            nodes = request.nodes
+        elif request.node:
+            nodes = [request.node]
+        else:
+            raise ValueError("Must provide either 'nodes' list or 'node'")
+
         results = []
-        for node in request.nodes:
+        for node in nodes:
             result = engine.fail_node(node)
             results.append(result)
+
+        # Return single FailureResult for backward compatibility with frontend
+        if len(results) == 1:
+            return results[0]
         return {"results": results, "count": len(results)}
     except ValueError as error:
         raise user_error(error)
@@ -95,7 +121,7 @@ def recover_route():
 @app.post("/api/simulate")
 def simulate(request: SimulationInput):
     return run_batch(
-        request.simulations, request.node_count, request.seed, request.density
+        request.simulations, request.node_count, request.seed, request.density, request.algorithm, request.negative_weight_probability
     )
 
 

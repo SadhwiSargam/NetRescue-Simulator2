@@ -1,0 +1,22 @@
+Audit and fix every remaining issue across this entire repository so both the backend and frontend compile, pass all tests, and run cleanly in Windows PowerShell without any further debugging.
+
+Do the following step-by-step and verify each one before moving on:
+
+1. **Standardize on Windows PowerShell Environments:**
+   - Ensure `pnpm` dependencies are installed natively for Windows (`win32-x64-msvc`), including `@rollup/rollup-win32-x64-msvc`, `lightningcss-win32-x64-msvc`, `@tailwindcss/oxide-win32-x64-msvc`, and `@esbuild/win32-x64` if missing, so running `pnpm` in Windows PowerShell never fails on missing optional native binaries.
+   - Verify the Python virtual environment in `backend/` has all packages from `backend/requirements.txt` installed and working.
+
+2. **Fix All Code, Import, and Type Errors:**
+   - Check `backend/` (`main.py`, `engine.py`, `models.py`, and `backend/tests/`) so imports work cleanly when run from the repository root via `python -m uvicorn backend.main:app --reload --port 8000` and when running `pytest`.
+   - Fix any remaining TypeScript, JSX, or esbuild syntax/type errors across `artifacts/` and `lib/` so `pnpm run typecheck` and `pnpm --filter @workspace/frontend run build` exit with code 0.
+   - Check `vite.config.ts` to ensure `/api` requests proxy cleanly to `http://127.0.0.1:8000` with no CORS or port mismatches.
+
+3. **Create One-Click Windows PowerShell Startup Scripts:**
+   - Create a `start-backend.ps1` script in the root folder that activates the backend virtual environment and starts `python -m uvicorn backend.main:app --reload --port 8000`.
+   - Create a `start-frontend.ps1` script in the root folder that sets `$env:PORT="5173"; $env:BASE_PATH="/"` and runs `pnpm --filter @workspace/frontend run dev`.
+   - Update `README.md` with exact copy-paste Windows PowerShell commands for both terminals.
+
+4. **End-to-End Verification:**
+   - Run `pytest` on the backend and confirm all tests pass.
+   - Run `pnpm run typecheck` and `pnpm --filter @workspace/frontend run build` and confirm 0 errors.
+   - Start the backend temporarily, verify `GET http://127.0.0.1:8000/api/healthz` and `POST http://127.0.0.1:8000/api/network/generate` return `200 OK`, then stop the temporary process so port 8000 is free for my manual run.

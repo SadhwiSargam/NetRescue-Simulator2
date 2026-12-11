@@ -54,3 +54,10 @@ server.log
 backend/venv/
 __pycache__/
 node_modules/
+
+# Test cache
+.pytest_cache/
+backend/.pytest_cache/
+
+# Virtual environment source (symlinks cause issues)
+source/

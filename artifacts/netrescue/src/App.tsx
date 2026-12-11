@@ -13,6 +13,9 @@ import {
   useResetNetwork,
   useRunSimulation,
 } from '@workspace/api-client-react';
+import { setBaseUrl } from '@workspace/api-client-react';
+
+setBaseUrl('http://localhost:9000');
 import type {
   FailureResult,
   NetworkState,
@@ -94,8 +97,7 @@ function Topology({
   failedComponent,
   animationTime,
   animatePackets,
-  failedLinkPulse,
-  nodeMap
+  failedLinkPulse
 }: {
   network: NetworkState;
   route: string[];
@@ -104,7 +106,6 @@ function Topology({
   animationTime: number;
   animatePackets: boolean;
   failedLinkPulse: {x1: number, y1: number, x2: number, y2: number} | null;
-  nodeMap: Map<string, {x: number, y: number}>;
 }) {
   const width = 760;
   const height = 430;
@@ -146,56 +147,54 @@ function Topology({
         />
       )}
 
-      {/* Animated packet dots on routes */}
+      {/* Animated packet dots on active route only */}
       {animatePackets && (
         <>
-          {/* Original route packets */}
-          {route.slice(0, -1).map((source, i) => {
-            const target = route[i + 1];
-            const a = nodeMap.get(source);
-            const b = nodeMap.get(target);
-            if (!a || !b) return null;
+          {/* Determine active route: recovery route takes precedence if it exists */}
+          {(() => {
+            const activeRoute = recoveryRoute.length > 0 ? recoveryRoute : route;
+            const activeRouteColor = recoveryRoute.length > 0
+              ? 'hsl(37 94% 62%)'  // Amber for recovery
+              : 'hsl(187 89% 55%)'; // Cyan for original
+            const activeRouteKey = recoveryRoute.length > 0 ? 'recovery' : 'route';
 
-            // Calculate progress along the path (0 to 1)
-            const progress = ((animationTime / 1000) + (i * 0.1)) % 1;
-            const px = a.x * width / 100 + (b.x * width / 100 - a.x * width / 100) * progress;
-            const py = a.y * height / 100 + (b.y * height / 100 - a.y * height / 100) * progress;
+            return activeRoute.slice(0, -1).map((source, i) => {
+              const target = activeRoute[i + 1];
+              const a = nodeMap.get(source);
+              const b = nodeMap.get(target);
+              if (!a || !b) return null;
 
-            return (
-              <circle
-                key={`packet-route-${i}`}
-                cx={px}
-                cy={py}
-                r="4"
-                fill="hsl(187 89% 55%)"
-                opacity="0.8"
-              />
-            );
-          })}
+              // Calculate progress along the path (0 to 1)
+              const progress = ((animationTime / 1000) + (i * 0.1)) % 1;
+              const px = a.x * width / 100 + (b.x * width / 100 - a.x * width / 100) * progress;
+              const py = a.y * height / 100 + (b.y * height / 100 - a.y * height / 100) * progress;
 
-          {/* Recovery route packets */}
-          {recoveryRoute.slice(0, -1).map((source, i) => {
-            const target = recoveryRoute[i + 1];
-            const a = nodeMap.get(source);
-            const b = nodeMap.get(target);
-            if (!a || !b) return null;
+              return (
+                <g key={`packet-${activeRouteKey}-${i}`} filter="url(#packet-glow)">
+                  <circle
+                    cx={px}
+                    cy={py}
+                    r="5"
+                    fill="white"
+                    opacity="1"
+                    stroke={activeRouteColor}
+                    strokeWidth="1.5"
+                  />
+                </g>
+              );
+            });
+          })()}
 
-            // Calculate progress along the path (0 to 1), slightly offset
-            const progress = ((animationTime / 1000) + (i * 0.1) + 0.5) % 1;
-            const px = a.x * width / 100 + (b.x * width / 100 - a.x * width / 100) * progress;
-            const py = a.y * height / 100 + (b.y * height / 100 - a.y * height / 100) * progress;
-
-            return (
-              <circle
-                key={`packet-recovery-${i}`}
-                cx={px}
-                cy={py}
-                r="4"
-                fill="hsl(37 94% 62%)"
-                opacity="0.8"
-              />
-            );
-          })}
+          {/* SVG filter for packet glow effect */}
+          <defs>
+            <filter id="packet-glow" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="2" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
         </>
       )}
 
@@ -229,6 +228,7 @@ function AppShell() {
   const [nodeCount, setNodeCount] = useState('12');
   const [density, setDensity] = useState('0.34');
   const [seed, setSeed] = useState('17');
+  const [negativeWeightProb, setNegativeWeightProb] = useState('0');
   const [simCount, setSimCount] = useState(50);
   const [failureMode, setFailureMode] = useState<'link' | 'node'>('link');
   const [selectedLink, setSelectedLink] = useState('');
@@ -238,9 +238,9 @@ function AppShell() {
   // Animation state
   const [animationTime, setAnimationTime] = useState(0);
   const [animatePackets, setAnimatePackets] = useState(false);
-  const animationRef = useRef<number>();
+  const animationRef = useRef<number | null>(null);
   const [failedLinkPulse, setFailedLinkPulse] = useState<{x1: number, y1: number, x2: number, y2: number} | null>(null);
-  const [nodeMap, setNodeMap] = useState<Map<string, {x: number, y: number>>>(new Map());
+  const [nodeMap, setNodeMap] = useState<Map<string, {x: number, y: number}>>(new Map());
   const health = useHealthCheck();
   const generate = useGenerateNetwork();
   const reset = useResetNetwork();
@@ -260,7 +260,7 @@ function AppShell() {
 
   // Update nodeMap when network changes
   useEffect(() => {
-    const map = new Map<string, {x: number, y: number>>();
+    const map = new Map<string, {x: number, y: number}>();
     network.nodes.forEach(node => {
       map.set(node.id, {x: node.x, y: node.y});
     });
@@ -304,14 +304,23 @@ function AppShell() {
   const generateNetwork = () => {
     setNotice('');
     setRoute(null); setFailure(null); setRecovery(null); setSimulation(null);
-    generate.mutate({ data: { node_count: Number(nodeCount), density: Number(density), seed: Number(seed) } }, {
-      onSuccess: (result) => {
-        setNetwork(result);
-        setSource(result.nodes[0]?.id ?? '');
-        setDestination(result.nodes[result.nodes.length - 1]?.id ?? '');
-        setNotice('Topology generated and ready.');
-      },
-    });
+    generate.mutate(
+      { data: { node_count: Number(nodeCount), density: Number(density), seed: Number(seed), negative_weight_probability: Number(negativeWeightProb) } },
+      {
+        onSuccess: (result) => {
+          setNetwork(result);
+          setSource(result.nodes[0]?.id ?? '');
+          setDestination(result.nodes[result.nodes.length - 1]?.id ?? '');
+          // Auto-select Bellman-Ford if negative weights are present
+          if (result.has_negative_weights && algorithm !== 'bellman_ford') {
+            setAlgorithm('bellman_ford');
+            setNotice('Topology generated with negative weights — Bellman-Ford algorithm selected.');
+          } else {
+            setNotice('Topology generated and ready.');
+          }
+        },
+      }
+    );
   };
   const resetNetwork = () => {
     setNotice('');
@@ -337,9 +346,11 @@ function AppShell() {
         const linkParts = result.failed_component.split(' — ');
         if (linkParts.length === 2) {
           const [sourceId, targetId] = linkParts;
-          const sourceNode = nodeMap.current?.get(sourceId);
-          const targetNode = nodeMap.current?.get(targetId);
+          const sourceNode = nodeMap.get(sourceId);
+          const targetNode = nodeMap.get(targetId);
           if (sourceNode && targetNode) {
+            const width = 760;
+            const height = 430;
             setFailedLinkPulse({
               x1: sourceNode.x * width / 100,
               y1: sourceNode.y * height / 100,
@@ -362,7 +373,7 @@ function AppShell() {
   const recoverRoute = () => recover.mutate(undefined, { onSuccess: (result) => { setRecovery(result); setNotice(result.status === 'recovered' ? 'Alternate route recovered.' : 'No alternate route available.'); } });
   const runBatch = () => {
     setNotice('');
-    runSimulation.mutate({ data: { simulations: simCount, node_count: Number(nodeCount), density: Number(density), seed: Number(seed) } }, { onSuccess: (result) => { setSimulation(result); setView('simulations'); setNotice('Batch simulation complete.'); } });
+    runSimulation.mutate({ data: { simulations: simCount, node_count: Number(nodeCount), density: Number(density), seed: Number(seed), algorithm, negative_weight_probability: Number(negativeWeightProb) } }, { onSuccess: (result) => { setSimulation(result); setView('simulations'); setNotice('Batch simulation complete.'); } });
   };
 
   return <div className="scanlines min-h-[100dvh] bg-background">
@@ -388,6 +399,7 @@ function AppShell() {
         </div>
       </div>
       {notice && <div data-testid="status-notice" className="mb-4 flex items-center gap-2 border border-primary/25 bg-primary/5 px-3 py-2.5 font-mono text-xs text-primary"><Check className="h-4 w-4" />{notice}</div>}
+      {displayedNetwork.has_negative_weights && algorithm !== 'bellman_ford' && <div data-testid="negative-weights-warning" className="mb-4 flex items-center gap-2 border border-amber/40 bg-amber/10 px-3 py-2.5 font-mono text-xs text-amber"><AlertTriangle className="h-4 w-4" />Negative weights detected — Bellman-Ford algorithm required for correct routing. <button onClick={() => setAlgorithm('bellman_ford')} className="underline underline-offset-2 hover:text-amber">Auto-select</button></div>}
       {error && <div className="mb-4"><ErrorNotice message="The last operation could not be completed." onRetry={view === 'network' ? generateNetwork : runBatch} /></div>}
       {view === 'network' ? <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_330px]">
         <section className="min-w-0 space-y-5">
@@ -401,7 +413,6 @@ function AppShell() {
               animationTime={animationTime}
               animatePackets={animatePackets}
               failedLinkPulse={failedLinkPulse}
-              nodeMap={nodeMap}
             />
           </div>
           <div className="grid gap-5 md:grid-cols-2">
@@ -411,6 +422,16 @@ function AppShell() {
                 <label className="text-[10px] uppercase tracking-wider text-muted-foreground">Nodes<input data-testid="input-node-count" value={nodeCount} onChange={(e) => setNodeCount(e.target.value)} type="number" min="4" max="40" className="mt-1 w-full border border-input bg-muted px-2 py-2 font-mono text-sm text-foreground outline-none focus:border-primary" /></label>
                 <label className="text-[10px] uppercase tracking-wider text-muted-foreground">Density<input data-testid="input-density" value={density} onChange={(e) => setDensity(e.target.value)} type="number" min=".15" max=".9" step=".01" className="mt-1 w-full border border-input bg-muted px-2 py-2 font-mono text-sm text-foreground outline-none focus:border-primary" /></label>
                 <label className="text-[10px] uppercase tracking-wider text-muted-foreground">Seed<input data-testid="input-seed" value={seed} onChange={(e) => setSeed(e.target.value)} type="number" min="0" className="mt-1 w-full border border-input bg-muted px-2 py-2 font-mono text-sm text-foreground outline-none focus:border-primary" /></label>
+              </div>
+              <div className="mt-3">
+                <label className="text-[10px] uppercase tracking-wider text-muted-foreground">Negative weight probability
+                  <input data-testid="input-negative-weight-prob" value={negativeWeightProb} onChange={(e) => setNegativeWeightProb(e.target.value)} type="range" min="0" max="1" step="0.05" className="mt-1 w-full accent-primary" />
+                  <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
+                    <span>0% (all positive)</span>
+                    <span className="font-mono">{Math.round(Number(negativeWeightProb) * 100)}%</span>
+                    <span>100% (all negative)</span>
+                  </div>
+                </label>
               </div>
               <button data-testid="button-generate-network" onClick={generateNetwork} disabled={isBusy} className="mt-4 flex w-full items-center justify-center gap-2 bg-primary px-3 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-primary-foreground transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-50">{generate.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />} Generate topology</button>
             </div>
@@ -457,16 +478,29 @@ function AppShell() {
           <div className="border border-border bg-card p-4 panel-shadow"><div className="mb-3 flex items-center gap-2"><Cpu className="h-4 w-4 text-primary" /><h2 className="font-mono text-xs font-semibold uppercase tracking-widest">Network telemetry</h2></div><div className="grid grid-cols-2 gap-x-4 gap-y-4"><Metric label="Active nodes" value={displayedNetwork.nodes.filter((n) => n.active).length} /><Metric label="Active links" value={displayedNetwork.edges.filter((e) => e.active).length} /><Metric label="Failed nodes" value={displayedNetwork.failed_nodes.length} tone={displayedNetwork.failed_nodes.length ? 'red' : 'default'} /><Metric label="Failed links" value={displayedNetwork.failed_links.length} tone={displayedNetwork.failed_links.length ? 'red' : 'default'} /></div></div>
           <div className="border border-primary/20 bg-primary/5 p-4"><div className="flex items-start gap-3"><Terminal className="mt-0.5 h-4 w-4 shrink-0 text-primary" /><div><div className="font-mono text-[10px] uppercase tracking-widest text-primary">Teaching cue</div><p className="mt-1 text-xs leading-relaxed text-muted-foreground">Compare the original and recovery path. A higher cost is the measurable price of resilience.</p></div></div></div>
         </aside>
-      </div> : <SimulationView simulation={simulation} simCount={simCount} setSimCount={setSimCount} runBatch={runBatch} busy={runSimulation.isPending} />}
+      </div> : <SimulationView simulation={simulation} simCount={simCount} setSimCount={setSimCount} runBatch={runBatch} busy={runSimulation.isPending} algorithm={algorithm} setAlgorithm={setAlgorithm} negativeWeightProb={negativeWeightProb} setNegativeWeightProb={setNegativeWeightProb} />}
     </main>
     <footer className="mx-auto flex max-w-[1540px] items-center justify-between border-t border-border px-4 py-4 font-mono text-[9px] uppercase tracking-widest text-muted-foreground lg:px-7"><span>NetRescue / deterministic network lab</span><span>seed {seed} · {density} density</span></footer>
   </div>;
 }
 
-function SimulationView({ simulation, simCount, setSimCount, runBatch, busy }: { simulation: SimulationResult | null; simCount: number; setSimCount: (value: number) => void; runBatch: () => void; busy: boolean }) {
+function SimulationView({ simulation, simCount, setSimCount, runBatch, busy, algorithm, setAlgorithm, negativeWeightProb, setNegativeWeightProb }: { simulation: SimulationResult | null; simCount: number; setSimCount: (value: number) => void; runBatch: () => void; busy: boolean; algorithm: 'dijkstra' | 'astar' | 'bellman_ford'; setAlgorithm: (value: 'dijkstra' | 'astar' | 'bellman_ford') => void; negativeWeightProb: string; setNegativeWeightProb: (value: string) => void }) {
   const values = [10, 50, 100, 500, 1000];
+  const hasNegativeWeights = Number(negativeWeightProb) > 0;
   return <div className="space-y-5">
-    <section className="border border-border bg-card panel-shadow"><div className="flex flex-col justify-between gap-4 border-b border-border px-4 py-4 md:flex-row md:items-center"><div><div className="font-mono text-[10px] uppercase tracking-widest text-primary">Batch runner</div><h2 className="mt-1 text-lg font-semibold">Stress-test recovery</h2><p className="mt-1 text-xs text-muted-foreground">Run reproducible scenarios against generated topologies to produce classroom-ready evidence.</p></div><button data-testid="button-run-simulation" onClick={runBatch} disabled={busy} className="flex items-center justify-center gap-2 bg-primary px-4 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-primary-foreground hover:opacity-85 disabled:opacity-50">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Run simulation</button></div><div className="grid gap-4 p-4 md:grid-cols-[1fr_2fr]"><div><div className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Iterations</div><div className="flex flex-wrap gap-2">{values.map((value) => <button key={value} data-testid={`button-sim-${value}`} onClick={() => setSimCount(value)} className={`border px-3 py-2 font-mono text-xs ${simCount === value ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>{value}</button>)}</div></div><div className="flex items-end"><div className="w-full border-l-2 border-accent/60 bg-accent/5 px-3 py-2 text-xs text-muted-foreground"><span className="font-mono text-accent">METHOD / </span>Each iteration generates a topology, finds a route, injects a random link or node failure, and measures recovery.</div></div></div></section>
+    <section className="border border-border bg-card panel-shadow"><div className="flex flex-col justify-between gap-4 border-b border-border px-4 py-4 md:flex-row md:items-center"><div><div className="font-mono text-[10px] uppercase tracking-widest text-primary">Batch runner</div><h2 className="mt-1 text-lg font-semibold">Stress-test recovery</h2><p className="mt-1 text-xs text-muted-foreground">Run reproducible scenarios against generated topologies to produce classroom-ready evidence.</p></div><button data-testid="button-run-simulation" onClick={runBatch} disabled={busy} className="flex items-center justify-center gap-2 bg-primary px-4 py-3 font-mono text-xs font-semibold uppercase tracking-wider text-primary-foreground hover:opacity-85 disabled:opacity-50">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Run simulation</button></div><div className="grid gap-4 p-4 md:grid-cols-[1fr_2fr]"><div><div className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Iterations</div><div className="flex flex-wrap gap-2">{values.map((value) => <button key={value} data-testid={`button-sim-${value}`} onClick={() => setSimCount(value)} className={`border px-3 py-2 font-mono text-xs ${simCount === value ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>{value}</button>)}</div></div><div><div className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Algorithm</div><select value={algorithm} onChange={(e) => setAlgorithm(e.target.value as any)} className="border border-input bg-muted px-2 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"><option value="dijkstra">Dijkstra</option><option value="astar">A*</option><option value="bellman_ford">Bellman-Ford</option></select></div><div className="flex items-end"><div className="w-full border-l-2 border-accent/60 bg-accent/5 px-3 py-2 text-xs text-muted-foreground"><span className="font-mono text-accent">METHOD / </span>Each iteration generates a topology, finds a route using the selected algorithm, injects a random link or node failure, and measures recovery.</div></div></div>
+      {hasNegativeWeights && algorithm !== 'bellman_ford' && <div className="border border-amber/40 bg-amber/10 px-3 py-2.5 font-mono text-xs text-amber"><AlertTriangle className="h-4 w-4 inline-block mr-2" />Negative weights enabled but Bellman-Ford not selected. Results may be incorrect. <button onClick={() => setAlgorithm('bellman_ford')} className="underline underline-offset-2 hover:text-amber">Auto-select Bellman-Ford</button></div>}
+      <div className="border-t border-border p-4">
+        <label className="text-[10px] uppercase tracking-wider text-muted-foreground">Negative weight probability
+          <input data-testid="input-sim-negative-weight-prob" value={negativeWeightProb} onChange={(e) => setNegativeWeightProb(e.target.value)} type="range" min="0" max="1" step="0.05" className="mt-1 w-full md:w-1/2 accent-primary" />
+          <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
+            <span>0% (all positive)</span>
+            <span className="font-mono">{Math.round(Number(negativeWeightProb) * 100)}%</span>
+            <span>100% (all negative)</span>
+          </div>
+        </label>
+      </div>
+    </section>
     {!simulation ? <div data-testid="simulation-empty" className="grid min-h-[330px] place-items-center border border-dashed border-border bg-[hsl(var(--muted)/.18)] text-center"><div><Database className="mx-auto mb-3 h-8 w-8 text-muted-foreground" /><p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">No batch data</p><p className="mt-2 text-xs text-muted-foreground">Choose an iteration count and run the experiment.</p></div></div> : <SimulationResults result={simulation} />}
   </div>;
 }

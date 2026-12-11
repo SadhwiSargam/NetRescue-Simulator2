@@ -9,7 +9,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Fallback gracefully so Vite runs locally without crashing
-const port = Number(process.env.PORT) || 5173;
+const port = Number(process.env.PORT) || 4000;
 const basePath = process.env.BASE_PATH || '/';
 
 export default defineConfig({
@@ -36,7 +36,7 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: 'http://localhost:9000',
         changeOrigin: true,
         secure: false,
       },

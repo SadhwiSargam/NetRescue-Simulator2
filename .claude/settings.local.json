@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(rtk read *)",
+      "Bash(/c/Avocado/NetRescue-Simulator-main/backend/venv/Scripts/python.exe *)",
+      "Bash(rtk pnpm *)",
+      "Bash(curl -s http://localhost:8000/api/healthz)",
+      "Bash(curl -s -X POST http://localhost:8000/api/network/generate -H \"Content-Type: application/json\" -d '{\"node_count\": 8, \"seed\": 42, \"density\": 0.4}')",
+      "Bash(pkill -f \"uvicorn backend.main:app\")",
+      "Bash(rtk pytest *)",
+      "Bash(PYTHONPATH=. rtk pytest *)",
+      "Bash(python -m uvicorn main:app --reload --port 8000)",
+      "Bash(rtk curl *)",
+      "Bash(python -c \"from models import LinkFailureInput; print\\(LinkFailureInput.model_fields\\)\")",
+      "Bash(python *)",
+      "Bash(pkill -f uvicorn)",
+      "Bash(curl -s http://localhost:8000/openapi.json)",
+      "Bash(taskkill *)",
+      "Bash(Get-Process python *)",
+      "Bash(Stop-Process -Force)",
+      "PowerShell(Get-Process *)",
+      "Bash(.\\\\venv\\\\Scripts\\\\python.exe -m uvicorn backend.main:app --reload --port 9000)",
+      "PowerShell(.\\\\venv\\\\Scripts\\\\python.exe -m uvicorn backend.main:app --reload --port 9000)",
+      "PowerShell(.\\\\backend\\\\venv\\\\Scripts\\\\python.exe -m uvicorn backend.main:app --reload --port 9000)",
+      "PowerShell(.\\\\start-backend.ps1)",
+      "PowerShell(.\\\\start-frontend.ps1)",
+      "PowerShell(.\\\\start-dev.ps1)",
+      "Bash(docker compose up *)",
+      "Bash(venv\\\\Scripts\\\\activate)",
+      "Bash(rtk pip *)",
+      "PowerShell(Start-Sleep -Seconds 5; Invoke-WebRequest -Uri \"http://localhost:9000/api/healthz\" -UseBasicParsing)",
+      "PowerShell(Start-Sleep -Seconds 3; Invoke-WebRequest -Uri \"http://localhost:9000/api/healthz\" -UseBasicParsing)",
+      "PowerShell(cd C:\\\\Avocado\\\\NetRescue-Simulator-main\\\\backend; $env:PYTHONPATH = \"C:\\\\Avocado\\\\NetRescue-Simulator-main\\\\backend\"; python -m pytest tests/ -v)",
+      "Bash(PYTHONPATH=. python -c ' *)",
+      "Bash(pnpm run *)",
+      "Bash(rtk ls *)",
+      "Read(//mnt/c/Avocado/**)",
+      "Bash(rtk git *)"
+    ]
+  }
+}

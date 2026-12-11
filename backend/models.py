@@ -9,6 +9,7 @@ class NetworkGenerateInput(BaseModel):
     node_count: int = Field(ge=4, le=40)
     seed: int = Field(ge=0)
     density: float = Field(default=0.34, ge=0.15, le=0.9)
+    negative_weight_probability: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class RouteInput(BaseModel):
@@ -18,11 +19,16 @@ class RouteInput(BaseModel):
 
 
 class LinkFailureInput(BaseModel):
-    failures: list[tuple[str, str]]  # List of (source, target) tuples
+    # Support both single failure (source, target) and multiple failures (failures: list[list[str]])
+    source: str | None = Field(default=None)
+    target: str | None = Field(default=None)
+    failures: list[list[str]] | None = Field(default=None)
 
 
 class NodeFailureInput(BaseModel):
-    nodes: list[str]  # List of node IDs
+    # Support both single failure (node) and multiple failures (nodes: list[str])
+    node: str | None = Field(default=None)
+    nodes: list[str] | None = Field(default=None)
 
 
 class SimulationInput(BaseModel):
@@ -30,6 +36,8 @@ class SimulationInput(BaseModel):
     node_count: int = Field(ge=4, le=40)
     seed: int = Field(ge=0)
     density: float = Field(default=0.34, ge=0.15, le=0.9)
+    algorithm: str = Field(default="dijkstra", pattern="^(dijkstra|astar|bellman_ford)$")
+    negative_weight_probability: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class NetworkNode(BaseModel):
@@ -57,6 +65,8 @@ class NetworkState(BaseModel):
     connected: bool
     failed_nodes: list[str]
     failed_links: list[list[str]]
+    has_negative_weights: bool = False
+    negative_cycle: NegativeCycleResult | None = None
 
 
 class RouteResult(BaseModel):
@@ -122,3 +132,9 @@ class ObstacleInput(BaseModel):
     w: float
     h: float
     attenuation_db: float
+
+
+class NegativeCycleResult(BaseModel):
+    has_negative_cycle: bool
+    cycle_nodes: list[str] | None = None
+    cycle_cost: float | None = None

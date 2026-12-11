@@ -5,7 +5,7 @@ services:
   backend:
     build: ./backend
     ports:
-      - "8000:8000"
+      - "9000:9000"
     environment:
       - NODE_ENV=production
     restart: unless-stopped
@@ -18,9 +18,9 @@ services:
   frontend:
     build: ./artifacts/netrescue
     ports:
-      - "5173:80"
+      - "4000:80"
     environment:
-      - VITE_API_BASE_URL=http://localhost:8000/api
+      - VITE_API_BASE_URL=http://localhost:9000/api
     restart: unless-stopped
     depends_on:
       backend:

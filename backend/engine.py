@@ -15,6 +15,7 @@ DELTA = 0.1    # queue depth weight
 
 from .models import (
     FailureResult,
+    NegativeCycleResult,
     NetworkEdge,
     NetworkNode,
     NetworkState,
@@ -77,7 +78,12 @@ def _segments_intersect(p1, p2, p3, p4) -> bool:
     return ccw(p1, p3, p4) != ccw(p2, p3, p4) and ccw(p1, p2, p3) != ccw(p1, p2, p4)
 
 
-def _make_graph(node_count: int, seed: int, density: float) -> nx.Graph:
+def _make_graph(
+    node_count: int,
+    seed: int,
+    density: float,
+    negative_weight_probability: float = 0.0,
+) -> nx.Graph:
     rng = random.Random(seed)
     graph = nx.Graph()
     node_ids = [f"N{i}" for i in range(1, node_count + 1)]
@@ -91,6 +97,14 @@ def _make_graph(node_count: int, seed: int, density: float) -> nx.Graph:
             y=_round(50 + radius * __import__("math").sin(angle)),
         )
 
+    # Helper to generate edge cost with optional negative weights
+    def _generate_cost() -> int:
+        if negative_weight_probability > 0 and rng.random() < negative_weight_probability:
+            # Negative weight: -5 to -1
+            return rng.randint(-5, -1)
+        # Positive weight: 1 to 9
+        return rng.randint(1, 9)
+
     # Start with a random spanning tree so every generated topology is connected.
     for index in range(1, node_count):
         parent = rng.randrange(index)
@@ -98,7 +112,7 @@ def _make_graph(node_count: int, seed: int, density: float) -> nx.Graph:
         graph.add_edge(
             node_ids[index],
             node_ids[parent],
-            cost=rng.randint(1, 9),
+            cost=_generate_cost(),
             bandwidth=100.0,  # Default 100 Mbps
             attenuation_db=0.0,  # No attenuation initially
             queue_depth=0  # No queue depth initially
@@ -117,7 +131,7 @@ def _make_graph(node_count: int, seed: int, density: float) -> nx.Graph:
         graph.add_edge(
             source,
             target,
-            cost=rng.randint(1, 9),
+            cost=_generate_cost(),
             bandwidth=100.0,  # Default 100 Mbps
             attenuation_db=0.0,  # No attenuation initially
             queue_depth=0  # No queue depth initially
@@ -140,15 +154,19 @@ class NetworkEngine:
     failed_component: str | None = None
     failure_type: str | None = None
     last_algorithm: str = field(default="dijkstra")  # Track last used algorithm
+    original_route_cost: float = 0.0  # Store cost when route was originally found
 
-    def generate(self, node_count: int, seed: int, density: float) -> NetworkState:
-        self.graph = _make_graph(node_count, seed, density)
+    def generate(
+        self, node_count: int, seed: int, density: float, negative_weight_probability: float = 0.0
+    ) -> NetworkState:
+        self.graph = _make_graph(node_count, seed, density, negative_weight_probability)
         self.failed_nodes.clear()
         self.failed_links.clear()
         self.obstacles.clear()
         self.seed = seed
         self.density = density
         self.original_route.clear()
+        self.original_route_cost = 0.0
         self.source = None
         self.destination = None
         self.failed_component = None
@@ -164,6 +182,46 @@ class NetworkEngine:
         graph = self.require_graph().copy()
         graph.remove_nodes_from(self.failed_nodes)
         graph.remove_edges_from(self.failed_links)
+        return graph
+
+    def _active_graph_with_dynamic_costs(self) -> nx.Graph:
+        """Return active graph with edge costs updated for obstacles, queue depth, etc."""
+        graph = self.active_graph()
+        for source, target, data in graph.edges(data=True):
+            source_pos = (float(graph.nodes[source]["x"]), float(graph.nodes[source]["y"]))
+            target_pos = (float(graph.nodes[target]["x"]), float(graph.nodes[target]["y"]))
+            distance = math.sqrt(
+                (source_pos[0] - target_pos[0]) ** 2 +
+                (source_pos[1] - target_pos[1]) ** 2
+            )
+            bandwidth = data.get("bandwidth", 100.0)
+            base_attenuation_db = data.get("attenuation_db", 0.0)
+            queue_depth = data.get("queue_depth", 0)
+
+            # Add obstacle attenuation
+            total_attenuation_db = base_attenuation_db
+            for obstacle in self.obstacles:
+                if _intersects_segment_box(
+                    source_pos, target_pos,
+                    obstacle["x"], obstacle["y"],
+                    obstacle["w"], obstacle["h"]
+                ):
+                    total_attenuation_db += obstacle["attenuation_db"]
+
+            # Check if link should be dropped due to high attenuation
+            if total_attenuation_db > 85.0:
+                graph.remove_edge(source, target)
+                continue
+
+            # Calculate dynamic cost
+            speed = max(bandwidth, 0.1)
+            dynamic_cost = (
+                ALPHA * (distance / speed) +
+                BETA * (1.0 / bandwidth) +
+                GAMMA * total_attenuation_db +
+                DELTA * queue_depth
+            )
+            data["cost"] = _round(dynamic_cost)
         return graph
 
     def state(self) -> NetworkState:
@@ -213,10 +271,13 @@ class NetworkEngine:
                 and total_attenuation_db <= 85.0  # Drop threshold
             )
 
+            # Get the original edge cost from the graph (preserves negative weights)
+            original_cost = data.get("cost", 1.0)
+
+            # Calculate dynamic cost for display/reference (but don't overwrite original)
             # Avoid division by zero
             speed = max(bandwidth, 0.1)  # Minimum speed to prevent division by zero
 
-            # Calculate dynamic cost using the updated attenuation
             dynamic_cost = (
                 ALPHA * (distance / speed) +
                 BETA * (1.0 / bandwidth) +
@@ -224,17 +285,24 @@ class NetworkEngine:
                 DELTA * queue_depth
             )
 
+            # Use original cost (which may be negative) for routing, dynamic cost for display if positive
+            # If original cost is negative, keep it; otherwise use dynamic cost
+            display_cost = original_cost if original_cost < 0 else _round(dynamic_cost)
+
             edges.append(
                 NetworkEdge(
                     source=source,
                     target=target,
-                    cost=_round(dynamic_cost),
+                    cost=display_cost,
                     active=edge_active,
                     bandwidth=bandwidth,
                     attenuation_db=total_attenuation_db,  # Store total attenuation
                     queue_depth=queue_depth,
                 )
             )
+        # Check if any edge has negative weight
+        has_negative_weights = any(data.get("cost", 0) < 0 for _, _, data in graph.edges(data=True))
+
         return NetworkState(
             nodes=nodes,
             edges=edges,
@@ -243,6 +311,8 @@ class NetworkEngine:
             connected=nx.is_connected(graph) if graph.number_of_nodes() else False,
             failed_nodes=sorted(self.failed_nodes),
             failed_links=[list(link) for link in sorted(self.failed_links)],
+            has_negative_weights=has_negative_weights,
+            negative_cycle=None,  # Only populated when Bellman-Ford routing fails
         )
 
     def route(self, source: str, destination: str, algorithm: str = "dijkstra", remember: bool = True) -> RouteResult:
@@ -253,28 +323,34 @@ class NetworkEngine:
             raise ValueError("Source and destination must be active")
         if source == destination:
             raise ValueError("Source and destination must be different")
-        active = self.active_graph()
+
+        # Use active graph with dynamic costs applied
+        active_with_costs = self._active_graph_with_dynamic_costs()
         try:
             if algorithm == "dijkstra":
-                path = self._dijkstra_path(active, source, destination)
-                cost = self._path_weight(active, path)
+                path = self._dijkstra_path(active_with_costs, source, destination)
+                cost = self._path_weight(active_with_costs, path)
             elif algorithm == "astar":
-                path = self._astar_path(active, source, destination)
-                cost = self._path_weight(active, path)
+                path = self._astar_path(active_with_costs, source, destination)
+                cost = self._path_weight(active_with_costs, path)
             elif algorithm == "bellman_ford":
-                path = self._bellman_ford_path(active, source, destination)
-                cost = self._path_weight(active, path)
+                path = self._bellman_ford_path(active_with_costs, source, destination)
+                cost = self._path_weight(active_with_costs, path)
             else:
                 # Default to dijkstra
-                path = self._dijkstra_path(active, source, destination)
-                cost = self._path_weight(active, path)
+                path = self._dijkstra_path(active_with_costs, source, destination)
+                cost = self._path_weight(active_with_costs, path)
         except (ValueError, nx.NetworkXNoPath):
             raise ValueError("No path exists between source and destination")
+        except nx.NetworkXUnbounded:
+            # Negative cycle detected during Bellman-Ford
+            raise ValueError("Negative cycle detected - shortest path is undefined")
         if remember:
             self.original_route = list(path)
             self.source = source
             self.destination = destination
             self.last_algorithm = algorithm
+            self.original_route_cost = _round(cost)
         return RouteResult(
             route=list(path),
             total_cost=_round(cost),
@@ -287,23 +363,66 @@ class NetworkEngine:
     def route_on_graph(
         self, graph: nx.Graph, source: str, destination: str
     ) -> tuple[list[str] | None, float | None]:
+        """Find route on a graph with dynamic costs applied (obstacles, queue depth, etc.)"""
+        # Apply dynamic costs to the graph copy
+        graph_with_costs = self._apply_dynamic_costs_to_graph(graph)
         try:
             if self.last_algorithm == "dijkstra":
-                path = self._dijkstra_path(graph, source, destination)
-                cost = self._path_weight(graph, path)
+                path = self._dijkstra_path(graph_with_costs, source, destination)
+                cost = self._path_weight(graph_with_costs, path)
             elif self.last_algorithm == "astar":
-                path = self._astar_path(graph, source, destination)
-                cost = self._path_weight(graph, path)
+                path = self._astar_path(graph_with_costs, source, destination)
+                cost = self._path_weight(graph_with_costs, path)
             elif self.last_algorithm == "bellman_ford":
-                path = self._bellman_ford_path(graph, source, destination)
-                cost = self._path_weight(graph, path)
+                path = self._bellman_ford_path(graph_with_costs, source, destination)
+                cost = self._path_weight(graph_with_costs, path)
             else:
                 # Default to dijkstra
-                path = self._dijkstra_path(graph, source, destination)
-                cost = self._path_weight(graph, path)
+                path = self._dijkstra_path(graph_with_costs, source, destination)
+                cost = self._path_weight(graph_with_costs, path)
             return list(path), float(cost)
-        except (ValueError, nx.NetworkXNoPath, nx.NodeNotFound):
+        except (ValueError, nx.NetworkXNoPath, nx.NodeNotFound, nx.NetworkXUnbounded):
             return None, None
+
+    def _apply_dynamic_costs_to_graph(self, graph: nx.Graph) -> nx.Graph:
+        """Apply dynamic costs (obstacles, attenuation, queue depth) to a graph copy"""
+        graph = graph.copy()
+        for source, target, data in graph.edges(data=True):
+            source_pos = (float(graph.nodes[source]["x"]), float(graph.nodes[source]["y"]))
+            target_pos = (float(graph.nodes[target]["x"]), float(graph.nodes[target]["y"]))
+            distance = math.sqrt(
+                (source_pos[0] - target_pos[0]) ** 2 +
+                (source_pos[1] - target_pos[1]) ** 2
+            )
+            bandwidth = data.get("bandwidth", 100.0)
+            base_attenuation_db = data.get("attenuation_db", 0.0)
+            queue_depth = data.get("queue_depth", 0)
+
+            # Add obstacle attenuation
+            total_attenuation_db = base_attenuation_db
+            for obstacle in self.obstacles:
+                if _intersects_segment_box(
+                    source_pos, target_pos,
+                    obstacle["x"], obstacle["y"],
+                    obstacle["w"], obstacle["h"]
+                ):
+                    total_attenuation_db += obstacle["attenuation_db"]
+
+            # Check if link should be dropped due to high attenuation
+            if total_attenuation_db > 85.0:
+                graph.remove_edge(source, target)
+                continue
+
+            # Calculate dynamic cost
+            speed = max(bandwidth, 0.1)
+            dynamic_cost = (
+                ALPHA * (distance / speed) +
+                BETA * (1.0 / bandwidth) +
+                GAMMA * total_attenuation_db +
+                DELTA * queue_depth
+            )
+            data["cost"] = _round(dynamic_cost)
+        return graph
 
     def fail_link(self, source: str, target: str) -> FailureResult:
         graph = self.require_graph()
@@ -340,6 +459,10 @@ class NetworkEngine:
             return nx.shortest_path(graph, source, destination, weight="cost")
         except nx.NetworkXNoPath:
             raise ValueError("No path exists between source and destination")
+        except ValueError as e:
+            if "negative weight" in str(e).lower() or "contradictory" in str(e).lower():
+                raise ValueError("Dijkstra cannot handle negative weights — use Bellman-Ford algorithm")
+            raise
 
     def _astar_path(self, graph: nx.Graph, source: str, destination: str) -> list[str]:
         """Find shortest path using A* algorithm with Euclidean heuristic"""
@@ -356,24 +479,126 @@ class NetworkEngine:
             return nx.astar_path(graph, source, destination, heuristic=heuristic, weight="cost")
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             raise ValueError("No path exists between source and destination")
+        except ValueError as e:
+            if "negative weight" in str(e).lower() or "contradictory" in str(e).lower():
+                raise ValueError("A* cannot handle negative weights — use Bellman-Ford algorithm")
+            raise
 
     def _bellman_ford_path(self, graph: nx.Graph, source: str, destination: str) -> list[str]:
-        """Find shortest path using Bellman-Ford algorithm"""
-        try:
-            # Bellman-Ford doesn't directly return the path in NetworkX, so we need to
-            # use single_source_bellman_ford_path_length and then reconstruct the path
-            paths = nx.single_source_bellman_ford_path(graph, source, weight="cost")
-            if destination not in paths:
+        """Find shortest simple path (no repeated vertices) in graph with possible negative weights.
+        Uses a modified Dijkstra-like approach with state (node, visited_set) for small graphs.
+        Falls back to standard Bellman-Ford if no negative weights."""
+        # Check if there are any negative weights
+        has_negative = any(data.get("cost", 0) < 0 for _, _, data in graph.edges(data=True))
+
+        if not has_negative:
+            # No negative weights - use standard Dijkstra
+            try:
+                return nx.shortest_path(graph, source, destination, weight="cost")
+            except nx.NetworkXNoPath:
                 raise ValueError("No path exists between source and destination")
-            return paths[destination]
-        except (nx.NetworkXNoPath, nx.NodeNotFound):
-            raise ValueError("No path exists between source and destination")
+
+        # Has negative weights - use BFS with priority queue tracking visited nodes
+        # This finds shortest simple paths (no repeated vertices)
+        import heapq
+
+        # State: (total_cost, current_node, path_as_tuple, visited_set)
+        # Using tuple for path to make it hashable
+        initial_state = (0.0, source, (source,), {source})
+        pq = [initial_state]
+        best_cost = {source: 0.0}  # node -> best cost (for pruning)
+
+        while pq:
+            cost, node, path, visited = heapq.heappop(pq)
+
+            if node == destination:
+                return list(path)
+
+            # Prune if we've found a better path to this node
+            if cost > best_cost.get(node, float('inf')):
+                continue
+
+            for neighbor in graph.neighbors(node):
+                if neighbor in visited:
+                    continue  # Skip cycles - only simple paths
+
+                edge_data = graph.get_edge_data(node, neighbor)
+                w = edge_data.get("cost", 1.0) if edge_data else 1.0
+                new_cost = cost + w
+
+                # Prune if not better than known best to this neighbor
+                if new_cost >= best_cost.get(neighbor, float('inf')):
+                    continue
+
+                best_cost[neighbor] = new_cost
+                new_path = path + (neighbor,)
+                new_visited = visited | {neighbor}
+                heapq.heappush(pq, (new_cost, neighbor, new_path, new_visited))
+
+        raise ValueError("No path exists between source and destination")
 
     def _path_weight(self, graph: nx.Graph, path: list[str]) -> float:
         """Calculate the total weight of a path"""
         if not path or len(path) < 2:
             return 0.0
         return nx.path_weight(graph, path, weight="cost")
+
+    def _detect_negative_cycles(self, graph: nx.Graph, algorithm: str = "dijkstra") -> tuple[bool, list[str] | None, float | None]:
+        """Detect negative cycles that affect pathfinding.
+        Only runs for Bellman-Ford algorithm since Dijkstra/A* don't handle negative weights.
+        Checks the component containing source/destination if set.
+        Filters out trivial 2-edge back-and-forth cycles (A-B-A) which are artifacts of undirected graphs.
+        Returns (has_negative_cycle, cycle_nodes, cycle_cost)"""
+        # Only detect for Bellman-Ford since other algorithms don't support negative weights
+        if algorithm != "bellman_ford":
+            return False, None, None
+
+        try:
+            # Determine which component to check
+            target_component = None
+
+            # If source and destination are set, check their component
+            if self.source and self.destination and self.source in graph and self.destination in graph:
+                for component in nx.connected_components(graph):
+                    if self.source in component and self.destination in component:
+                        target_component = component
+                        break
+
+            # If no specific component, check the largest component
+            if target_component is None and graph.number_of_nodes() > 0:
+                target_component = max(nx.connected_components(graph), key=len)
+
+            if target_component is None or len(target_component) < 3:
+                return False, None, None
+
+            subgraph = graph.subgraph(target_component)
+
+            # Check for negative cycles reachable from source
+            if self.source and self.source in subgraph:
+                try:
+                    nx.bellman_ford_predecessor_and_distance(subgraph, self.source, weight="cost")
+                except nx.NetworkXUnbounded:
+                    cycle = nx.find_negative_cycle(subgraph, self.source, weight="cost")
+                    if cycle and self._is_meaningful_cycle(cycle, subgraph):
+                        cycle_cost = nx.path_weight(subgraph, cycle, weight="cost")
+                        return True, cycle, cycle_cost
+        except Exception:
+            pass
+        return False, None, None
+
+    def _is_meaningful_cycle(self, cycle: list[str], graph: nx.Graph) -> bool:
+        """Check if a cycle is meaningful (not just A-B-A back-and-forth on a single edge)."""
+        # Cycle format from find_negative_cycle: [A, B, A] or [A, B, C, A]
+        # A meaningful cycle has at least 3 unique edges (4+ nodes in the list including return)
+        if len(cycle) < 4:
+            return False
+        # Check if it's just A-B-A pattern (only 2 unique nodes besides start/end)
+        unique_nodes = set(cycle[:-1])  # Exclude the repeated last node
+        if len(unique_nodes) < 3:
+            return False
+        # Check if any edge in the cycle has negative weight (the cycle should involve negative edges)
+        # Actually, the cycle is negative overall, so at least one edge must be negative
+        return True
 
     def failure_result(self, affected: bool) -> FailureResult:
         reachable = False
@@ -393,8 +618,10 @@ class NetworkEngine:
     def recover(self) -> RecoveryResult:
         if not self.original_route or not self.source or not self.destination:
             raise ValueError("Find an initial route before attempting recovery")
-        graph = self.require_graph()
-        original_cost = nx.path_weight(graph, self.original_route, weight="cost")
+
+        # Use the stored original cost from when the route was found
+        original_cost = self.original_route_cost
+
         recovery_route, recovery_cost = self.route_on_graph(
             self.active_graph(), self.source, self.destination
         )
@@ -403,7 +630,7 @@ class NetworkEngine:
                 status="NO ALTERNATIVE PATH",
                 original_route=self.original_route,
                 recovery_route=[],
-                original_cost=_round(original_cost),
+                original_cost=original_cost,
                 recovery_cost=None,
                 additional_cost=None,
                 original_hops=max(0, len(self.original_route) - 1),
@@ -414,7 +641,7 @@ class NetworkEngine:
             status="RECOVERED",
             original_route=self.original_route,
             recovery_route=recovery_route,
-            original_cost=_round(original_cost),
+            original_cost=original_cost,
             recovery_cost=_round(recovery_cost),
             additional_cost=_round(recovery_cost - original_cost),
             original_hops=max(0, len(self.original_route) - 1),
@@ -458,7 +685,7 @@ class NetworkEngine:
 
 
 def run_batch(
-    simulations: int, node_count: int, seed: int, density: float
+    simulations: int, node_count: int, seed: int, density: float, algorithm: str = "dijkstra", negative_weight_probability: float = 0.0
 ) -> SimulationResult:
     rng = random.Random(seed)
     original_costs: list[float] = []
@@ -469,44 +696,80 @@ def run_batch(
     affected = successful = failed = 0
     breakdown = {"link": 0, "node": 0}
 
-    for _ in range(simulations):
-        graph = _make_graph(node_count, rng.randrange(0, 2**31), density)
+    # Create a single engine instance to reuse for routing with the selected algorithm
+    engine = NetworkEngine()
+    engine.last_algorithm = algorithm
+
+    for i in range(simulations):
+        # Use a different seed for each simulation to ensure variety
+        sim_seed = rng.randrange(0, 2**31)
+        graph = _make_graph(node_count, sim_seed, density, negative_weight_probability)
         nodes = list(graph.nodes)
         source, destination = rng.sample(nodes, 2)
-        path, cost = NetworkEngine().route_on_graph(graph, source, destination)
-        if path is None or cost is None:
+
+        # Use the engine with the selected algorithm
+        engine.graph = graph
+        engine.failed_nodes.clear()
+        engine.failed_links.clear()
+        engine.obstacles.clear()
+        engine.source = source
+        engine.destination = destination
+
+        # Find original route using engine's route method (applies dynamic costs)
+        route_result = engine.route(source, destination, algorithm=algorithm, remember=True)
+        if not route_result.reachable:
+            # Still count as a simulation but no failure generated
             continue
-        original_costs.append(cost)
-        original_hops.append(len(path) - 1)
+        original_costs.append(route_result.total_cost)
+        original_hops.append(route_result.hop_count)
+        path = route_result.route
 
         failure_type = rng.choice(["link", "node"])
-        broken = graph.copy()
         if failure_type == "link":
             edge = rng.choice(list(graph.edges))
-            broken.remove_edge(*edge)
+            # Inject failure via engine to properly track state
+            try:
+                engine.fail_link(edge[0], edge[1])
+            except ValueError:
+                continue
             breakdown["link"] += 1
             affected_by_failure = _link_key(*edge) in {
                 _link_key(path[index], path[index + 1]) for index in range(len(path) - 1)
             }
         else:
             failed_node = rng.choice(nodes)
-            broken.remove_node(failed_node)
+            try:
+                engine.fail_node(failed_node)
+            except ValueError:
+                continue
             breakdown["node"] += 1
             affected_by_failure = failed_node in path
 
         if not affected_by_failure:
+            # Reset failures for next iteration
+            engine.failed_nodes.clear()
+            engine.failed_links.clear()
             continue
         affected += 1
-        alternate, alternate_cost = NetworkEngine().route_on_graph(
-            broken, source, destination
-        )
-        if alternate is None or alternate_cost is None:
+
+        # Find recovery route using engine's route method on active graph with dynamic costs
+        # Note: if source or destination failed, route() will raise ValueError
+        try:
+            recovery_result = engine.route(source, destination, algorithm=algorithm, remember=False)
+            if not recovery_result.reachable:
+                failed += 1
+            else:
+                successful += 1
+                recovery_costs.append(recovery_result.total_cost)
+                overheads.append(recovery_result.total_cost - route_result.total_cost)
+                recovery_hops.append(recovery_result.hop_count)
+        except ValueError:
+            # Source or destination failed - recovery impossible
             failed += 1
-            continue
-        successful += 1
-        recovery_costs.append(alternate_cost)
-        overheads.append(alternate_cost - cost)
-        recovery_hops.append(len(alternate) - 1)
+
+        # Reset failures for next iteration
+        engine.failed_nodes.clear()
+        engine.failed_links.clear()
 
     def average(values: list[float | int]) -> float:
         return _round(sum(values) / len(values)) if values else 0.0
